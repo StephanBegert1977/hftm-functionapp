@@ -29,9 +29,9 @@
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Sdk" Version="2.*" />
     <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.EventGrid" Version="3.*" />
     <!-- Azure SDKs -->
-    <PackageReference Include="Azure.Identity" Version="1.13.1" />
-    <PackageReference Include="Azure.Messaging.EventGrid" Version="4.28.0" />
-    <PackageReference Include="Azure.Storage.Blobs" Version="12.23.0" />
+    <!-- Azure.Messaging.EventGrid kommt transitiv ueber die EventGrid-Extension -->
+    <PackageReference Include="Azure.Identity" Version="1.*" />
+    <PackageReference Include="Azure.Storage.Blobs" Version="12.*" />
     <!-- Bildverarbeitung -->
     <PackageReference Include="Emgu.CV" Version="4.9.0.5494" />
     <PackageReference Include="Emgu.CV.Bitmap" Version="4.9.0.5494" />
