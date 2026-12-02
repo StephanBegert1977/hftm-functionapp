@@ -2,32 +2,19 @@
 // http://localhost:7071/runtime/webhooks/EventGrid?functionName={functionname}
 
 using Azure.Messaging.EventGrid;
-using Microsoft.Azure.WebJobs;
-using Microsoft.Azure.WebJobs.Extensions.EventGrid;
-using Microsoft.Azure.WebJobs.Extensions;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 using Azure.Identity;
 using Azure.Storage.Blobs;
-using System.Security.Cryptography.X509Certificates;
-using Azure.Security.KeyVault.Certificates;
 using Azure.Messaging.EventGrid.SystemEvents;
-using Newtonsoft.Json.Linq;
 using System.Threading.Tasks;
 using System;
 using System.IO;
-using System.Text;
-using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.Formats.Png;
 using Emgu.CV;
 using System.Drawing;
 using Emgu.CV.Structure;
-using Emgu.CV.CvEnum;
-using Emgu.Util;
-using Emgu.CV.UI;
-using Emgu.CV.Dnn;
-using Emgu.CV.Util;
 using SixLabors.ImageSharp.Processing;
-using Microsoft.Extensions.FileSystemGlobbing;
 using ImageMagick;
 using ImageMagick.Drawing;
 
@@ -35,21 +22,32 @@ namespace HFTM.PictureProcessor
 {
     public static class PicturesProcessor
     {
-        private static HaarDetectionType _detectionType = HaarDetectionType.DoCannyPruning;
-        static ILogger logger = null;
+        static ILogger logger = null!;
 
-        [FunctionName(nameof(PicturesProcessor))]
-        public static async Task Run([EventGridTrigger] EventGridEvent eventGridEvent, [Blob("{data.url}", FileAccess.Read, Connection = "storageAccount_STORAGE")] Stream input, ILogger log)
+        // Isolated worker (.NET 10): Event Grid Trigger mit Event Grid Schema (EventGridEvent)
+        [Function(nameof(PicturesProcessor))]
+        public static async Task Run([EventGridTrigger] EventGridEvent eventGridEvent, FunctionContext context)
         {
-            logger = log;
+            logger = context.GetLogger(nameof(PicturesProcessor));
 
             var authenticationProvider = new DefaultAzureCredential();
             logger.LogInformation("DefaultAzureCredentials created.");
 
+            // Variante 1: Connection String in storageAccount_STORAGE (wie im Original)
+            // Variante 2 (Fallback): Managed Identity der Function App, Account aus der Blob-URL des Events
             var BLOB_STORAGE_CONNECTION_STRING = Environment.GetEnvironmentVariable("storageAccount_STORAGE");
-
-            var blobServiceClient = new BlobServiceClient(BLOB_STORAGE_CONNECTION_STRING);
-            logger.LogInformation("Blob Service Client created.");
+            BlobServiceClient blobServiceClient;
+            if (!string.IsNullOrWhiteSpace(BLOB_STORAGE_CONNECTION_STRING))
+            {
+                blobServiceClient = new BlobServiceClient(BLOB_STORAGE_CONNECTION_STRING);
+                logger.LogInformation("Blob Service Client created (connection string).");
+            }
+            else
+            {
+                var blobUri = new Uri(eventGridEvent.Data.ToObjectFromJson<StorageBlobCreatedEventData>().Url);
+                blobServiceClient = new BlobServiceClient(new Uri($"{blobUri.Scheme}://{blobUri.Host}"), authenticationProvider);
+                logger.LogInformation($"Blob Service Client created (managed identity, {blobUri.Host}).");
+            }
 
             // determine fileName of document to be uploaded
             var fileName = GetUploadedDocumentFileName(eventGridEvent);
@@ -78,15 +76,14 @@ namespace HFTM.PictureProcessor
                 logger.LogError(ex.Message);
             }
 
+            outputStreamPng.Position = 0;
             Bitmap bitmap = new Bitmap(outputStreamPng);
             var cvImg = bitmap.ToImage<Bgr, byte>();
             Image<Gray, byte> grayframe = cvImg.Convert<Gray, byte>();
 
-
-            string exePath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-            string exeDir = System.IO.Path.GetDirectoryName(exePath);
-            DirectoryInfo binDir = System.IO.Directory.GetParent(exeDir);
-            string haarCascadePath = binDir.FullName + "\\haarcascade_frontalface_default.xml";
+            // Isolated worker: Content-Dateien liegen im Anwendungsverzeichnis
+            string haarCascadePath = Path.Combine(AppContext.BaseDirectory, "haarcascade_frontalface_default.xml");
+            logger.LogInformation($"Haar cascade: {haarCascadePath}");
 
             CascadeClassifier _cascadeClassifier = new CascadeClassifier(haarCascadePath);
             
@@ -245,16 +242,6 @@ namespace HFTM.PictureProcessor
         {
             var fileName = GetUploadedDocumentFileName(eventGridEvent);
             return fileName.Substring(0, fileName.LastIndexOf('.'));
-        }
-
-        private static X509Certificate2 FetchKeyVaultCertificate(DefaultAzureCredential creds)
-        {
-            var keyVaultCertificateClient = new CertificateClient(vaultUri: new Uri(Environment.GetEnvironmentVariable("KeyVaultUrl")), credential: creds);
-            logger.LogInformation("Key Vault Client created.");
-            DownloadCertificateOptions downloadCertificateOptions = new DownloadCertificateOptions(Environment.GetEnvironmentVariable("KeyVaultAppRegCertificateName"));
-            downloadCertificateOptions.KeyStorageFlags = X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.MachineKeySet;
-            var certificate = keyVaultCertificateClient.DownloadCertificate(downloadCertificateOptions);
-            return certificate.Value;
         }
 
         private static async Task<Stream> GetUploadedPhotoFromStorageAsStream(EventGridEvent eventGridEvent, BlobServiceClient blobServiceClient)
